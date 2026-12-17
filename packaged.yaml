@@ -1,0 +1,120 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Async stock analysis backend with API Gateway, SQS, DynamoDB, and Lambda
+  worker
+Globals:
+  Function:
+    Timeout: 300
+    MemorySize: 1024
+    Environment:
+      Variables:
+        OPENAI_API_KEY:
+          Fn::Sub: '{{resolve:secretsmanager:stockfundamentalanalysis/prod:SecretString:OPENAI_API_KEY}}'
+        TAVILY_API_KEY:
+          Fn::Sub: '{{resolve:secretsmanager:stockfundamentalanalysis/prod:SecretString:TAVILY_API_KEY}}'
+        ALPHA_VANTAGE_API_KEY:
+          Fn::Sub: '{{resolve:secretsmanager:stockfundamentalanalysis/prod:SecretString:ALPHA_VANTAGE_API_KEY}}'
+        LANGSMITH_API_KEY:
+          Fn::Sub: '{{resolve:secretsmanager:stockfundamentalanalysis/prod:SecretString:LANGSMITH_API_KEY}}'
+        LANGSMITH_PROJECT:
+          Fn::Sub: '{{resolve:secretsmanager:stockfundamentalanalysis/prod:SecretString:LANGSMITH_PROJECT}}'
+        LANGSMITH_TRACING:
+          Fn::Sub: '{{resolve:secretsmanager:stockfundamentalanalysis/prod:SecretString:LANGSMITH_TRACING}}'
+        JOB_TABLE_NAME:
+          Ref: JobTable
+        JOB_QUEUE_URL:
+          Ref: JobQueue
+Resources:
+  JobTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName:
+        Fn::Sub: ${AWS::StackName}-jobs
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+      - AttributeName: job_id
+        AttributeType: S
+      KeySchema:
+      - AttributeName: job_id
+        KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+    Metadata:
+      SamResourceId: JobTable
+  JobQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName:
+        Fn::Sub: ${AWS::StackName}-jobs
+      VisibilityTimeout: 300
+    Metadata:
+      SamResourceId: JobQueue
+  StockAnalysisFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      PackageType: Image
+      Architectures:
+      - arm64
+      Policies:
+      - Statement:
+        - Effect: Allow
+          Action:
+          - sqs:SendMessage
+          - sqs:GetQueueUrl
+          Resource:
+            Fn::GetAtt:
+            - JobQueue
+            - Arn
+      - Statement:
+        - Effect: Allow
+          Action:
+          - dynamodb:PutItem
+          - dynamodb:GetItem
+          - dynamodb:UpdateItem
+          Resource:
+            Fn::GetAtt:
+            - JobTable
+            - Arn
+      Events:
+        SubmitJob:
+          Type: Api
+          Properties:
+            Path: /analyze
+            Method: post
+        PollJob:
+          Type: Api
+          Properties:
+            Path: /jobs/{job_id}
+            Method: get
+        JobConsumer:
+          Type: SQS
+          Properties:
+            Queue:
+              Fn::GetAtt:
+              - JobQueue
+              - Arn
+            BatchSize: 1
+      ImageUri: 817345471135.dkr.ecr.us-east-1.amazonaws.com/samapptemplatef9eb1dad/stockanalysisfunction47f6b837repo:stockanalysisfunction-c0a893993661-latest
+    Metadata:
+      DockerContext: /Users/niteshgupta/Documents/GenAI-Scaler/StockFundamentalAnalysis
+      DockerTag: latest
+      Dockerfile: Dockerfile
+      SamResourceId: StockAnalysisFunction
+Outputs:
+  ApiUrl:
+    Description: API Gateway endpoint URL
+    Value:
+      Fn::Sub: https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/analyze
+  JobStatusUrl:
+    Description: Job polling URL pattern
+    Value:
+      Fn::Sub: https://${ServerlessRestApi}.execute-api.${AWS::Region}.amazonaws.com/Prod/jobs/{job_id}
+  JobTableName:
+    Description: DynamoDB table for tracking job records
+    Value:
+      Ref: JobTable
+  JobQueueUrl:
+    Description: SQS queue URL for async processing
+    Value:
+      Ref: JobQueue
